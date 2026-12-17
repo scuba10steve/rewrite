@@ -15,13 +15,17 @@
  */
 package org.openrewrite.config;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.*;
 import lombok.experimental.NonFinal;
 import org.intellij.lang.annotations.Language;
 import org.jspecify.annotations.Nullable;
 import org.openrewrite.*;
 import org.openrewrite.internal.ListUtils;
+import org.openrewrite.internal.RecipeLoader;
+import org.openrewrite.rpc.RpcRecipe;
 
 import java.net.URI;
 import java.time.Duration;
@@ -134,6 +138,13 @@ public class DeclarativeRecipe extends ScanningRecipe<DeclarativeRecipe.Accumula
                                     null));
                     continue;
                 }
+                Map<String, Object> options = ((LazyLoadedRecipe) uninitialized.get(i)).getOptions();
+                if (options != null) {
+                    recipe = configureDeferred(recipe, recipeFqn, options, property, i);
+                    if (recipe == null) {
+                        continue;
+                    }
+                }
             }
             if (recipe instanceof DeclarativeRecipe) {
                 ((DeclarativeRecipe) recipe).initialize(availableRecipes, initializingRecipes);
@@ -141,6 +152,41 @@ public class DeclarativeRecipe extends ScanningRecipe<DeclarativeRecipe.Accumula
             result.add(recipe);
         }
         return unmodifiableList(result);
+    }
+
+    /**
+     * Builds a copy of a host-provided recipe configured with the YAML options for its list entry.
+     * Returns {@code null} after recording a validation error when the recipe cannot be configured.
+     */
+    private @Nullable Recipe configureDeferred(Recipe resolved, String recipeFqn, Map<String, Object> options,
+                                               String property, int index) {
+        String location = name + "." + property + "[" + index + "] (in " + source + ")";
+        if (resolved instanceof DeclarativeRecipe) {
+            initValidation = initValidation.and(invalid(location, options,
+                    "recipe '" + recipeFqn + "' is a declarative recipe and takes no options", null));
+            return null;
+        }
+        if (resolved instanceof RpcRecipe) {
+            initValidation = initValidation.and(invalid(location, options,
+                    "recipe '" + recipeFqn + "' is provided by a host and cannot be configured with the options given", null));
+            return null;
+        }
+        RecipeLoader loader = new RecipeLoader(resolved.getClass().getClassLoader());
+        Recipe configured;
+        try {
+            configured = loader.load(resolved.getClass(), options);
+        } catch (IllegalArgumentException | LinkageError e) {
+            initValidation = initValidation.and(invalid(location, options,
+                    "recipe '" + recipeFqn + "' cannot be configured with the options given", e));
+            return null;
+        }
+        Validated<Object> before = initValidation;
+        YamlResourceLoader.validateOptionNames(loader.getMapper(), recipeFqn, configured, options,
+                v -> initValidation = initValidation.and(v));
+        if (initValidation != before) {
+            return null;
+        }
+        return configured;
     }
 
     @Override
@@ -642,6 +688,14 @@ public class DeclarativeRecipe extends ScanningRecipe<DeclarativeRecipe.Accumula
         uninitializedPreconditions.add(new DeclarativeRecipe.LazyLoadedRecipe(recipeName));
     }
 
+    public void addUninitialized(String recipeName, Map<String, Object> options) {
+        uninitializedRecipes.add(new DeclarativeRecipe.LazyLoadedRecipe(recipeName, options));
+    }
+
+    public void addUninitializedPrecondition(String recipeName, Map<String, Object> options) {
+        uninitializedPreconditions.add(new DeclarativeRecipe.LazyLoadedRecipe(recipeName, options));
+    }
+
     public void addValidation(Validated<Object> validated) {
         validation = validation.and(validated);
     }
@@ -683,9 +737,23 @@ public class DeclarativeRecipe extends ScanningRecipe<DeclarativeRecipe.Accumula
     private static class LazyLoadedRecipe extends Recipe {
         String recipeFqn;
 
+        @Nullable
+        Map<String, Object> options;
+
         String displayName = "Lazy loaded recipe";
 
         String description = "Recipe that is loaded lazily.";
+
+        LazyLoadedRecipe(String recipeFqn) {
+            this(recipeFqn, null);
+        }
+
+        @JsonCreator
+        LazyLoadedRecipe(@JsonProperty("recipeFqn") String recipeFqn,
+                         @JsonProperty("options") @Nullable Map<String, Object> options) {
+            this.recipeFqn = recipeFqn;
+            this.options = options;
+        }
     }
 
     @Override

@@ -50,6 +50,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -320,6 +321,7 @@ public class YamlResourceLoader implements ResourceLoader {
                     recipeList.get(i),
                     recipe::addUninitialized,
                     recipe::addUninitialized,
+                    recipe::addUninitialized,
                     recipe::addValidation
             );
         }
@@ -330,6 +332,7 @@ public class YamlResourceLoader implements ResourceLoader {
                         name,
                         i,
                         preconditions.get(i),
+                        recipe::addUninitializedPrecondition,
                         recipe::addUninitializedPrecondition,
                         recipe::addUninitializedPrecondition,
                         recipe::addValidation);
@@ -343,6 +346,7 @@ public class YamlResourceLoader implements ResourceLoader {
                     int i,
                     Object recipeData,
                     Consumer<String> addLazyLoadRecipe,
+                    BiConsumer<String, Map<String, Object>> addDeferredRecipe,
                     Consumer<Recipe> addRecipe,
                     Consumer<Validated<Object>> addValidation) {
         if (recipeData instanceof String) {
@@ -376,15 +380,10 @@ public class YamlResourceLoader implements ResourceLoader {
                     try {
                         Recipe recipe = recipeLoader.apply(recipeName, options);
                         addRecipe.accept(recipe);
-                        validateOptionNames(recipeName, recipe, options, addValidation);
+                        validateOptionNames(mapper, recipeName, recipe, options, addValidation);
                     } catch (IllegalArgumentException e) {
                         if (e.getCause() instanceof InvalidTypeIdException) {
-                            addInvalidRecipeValidation(
-                                    addValidation,
-                                    recipeName,
-                                    recipeArgs,
-                                    "Recipe class " + recipeName + " cannot be found",
-                                    e);
+                            addDeferredRecipe.accept(recipeName, options);
                         } else {
                             addInvalidRecipeValidation(
                                     addValidation,
@@ -392,19 +391,8 @@ public class YamlResourceLoader implements ResourceLoader {
                                     recipeArgs,
                                     "Unable to load Recipe: " + e);
                         }
-                    } catch (RecipeNotFoundException e) {
-                        addInvalidRecipeValidation(
-                                addValidation,
-                                recipeName,
-                                recipeArgs,
-                                e.getMessage());
-                    } catch (LinkageError e) {
-                        addInvalidRecipeValidation(
-                                addValidation,
-                                recipeName,
-                                recipeArgs,
-                                "Recipe class " + nameAndConfig.getKey() + " could not be loaded: " + e,
-                                e);
+                    } catch (RecipeNotFoundException | LinkageError e) {
+                        addDeferredRecipe.accept(recipeName, options);
                     }
                 } else {
                     addInvalidRecipeValidation(
@@ -429,7 +417,7 @@ public class YamlResourceLoader implements ResourceLoader {
         }
     }
 
-    private void validateOptionNames(String recipeName, Recipe recipe, Map<String, Object> options,
+    static void validateOptionNames(ObjectMapper mapper, String recipeName, Recipe recipe, Map<String, Object> options,
                                      Consumer<Validated<Object>> addValidation) {
         if (recipe instanceof RpcRecipe) {
             return;

@@ -211,9 +211,28 @@ class YamlResourceLoaderTest implements RewriteTest {
     }
 
     @Test
-    void loadRecipeWithRecipeDataMapThatThrowsNoClassDefFoundError() {
-        assertRecipeWithRecipeDataThatThrowsNoClassDefFoundError(
-          Map.of(RecipeWithBadStaticInitializer.class.getName(), Map.of()));
+    void loadRecipeWithRecipeDataMapThatThrowsNoClassDefFoundErrorIsDeferred() {
+        final List<Validated<Object>> invalidRecipes = new ArrayList<>();
+        final List<String> deferredNames = new ArrayList<>();
+        final List<Map<String, Object>> deferredOptions = new ArrayList<>();
+
+        createYamlResourceLoader().loadRecipe(
+          "org.company.CustomRecipe",
+          0,
+          Map.of(RecipeWithBadStaticInitializer.class.getName(), Map.of()),
+          recipe -> {
+          },
+          (name, options) -> {
+            deferredNames.add(name);
+            deferredOptions.add(options);
+          },
+          recipe -> {
+          },
+          invalidRecipes::add);
+
+        assertEquals(0, invalidRecipes.size());
+        assertEquals(List.of(RecipeWithBadStaticInitializer.class.getName()), deferredNames);
+        assertThat(deferredOptions.get(0)).isEmpty();
     }
 
     @Test
@@ -227,6 +246,8 @@ class YamlResourceLoaderTest implements RewriteTest {
           0,
           RecipeFailingOnFirstLoad.class.getName(),
           recipe -> {
+          },
+          (name, options) -> {
           },
           recipe -> {
           },
@@ -247,6 +268,8 @@ class YamlResourceLoaderTest implements RewriteTest {
           0,
           recipeData,
           recipe -> {
+          },
+          (name, options) -> {
           },
           recipe -> {
           },
@@ -321,6 +344,28 @@ class YamlResourceLoaderTest implements RewriteTest {
         assertThat(userYaml.loadRecipe("org.example.NotInThisYaml"))
           .as("a recipe neither defined here nor listed in the marketplace is reported as absent")
           .isNull();
+    }
+
+    @Test
+    void marketplaceBackedLoaderDefersMapEntryNotFoundInMarketplace() {
+        YamlResourceLoader loader = marketplaceBackedLoader(
+          //language=yml
+          """
+            type: specs.openrewrite.org/v1beta/recipe
+            name: user.WithUnknownOptions
+            displayName: With unknown options
+            description: Test.
+            recipeList:
+              - org.example.NotInMarketplace:
+                  someOption: value
+            """);
+
+        DeclarativeRecipe recipe = (DeclarativeRecipe) loader.loadRecipe("user.WithUnknownOptions");
+        assertThat(recipe).isNotNull();
+        assertThat(recipe.validate().failures())
+          .noneMatch(f -> f.getMessage().contains("cannot be found"));
+        assertThat(recipe.validate().failures())
+          .anyMatch(f -> f.getMessage().contains("has not been initialized"));
     }
 
     @Test
